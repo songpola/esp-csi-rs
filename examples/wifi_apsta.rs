@@ -20,15 +20,15 @@
 use crate::alloc::string::ToString;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
-use embassy_time::{with_timeout, Duration, Timer};
+use embassy_time::{Duration, Timer, with_timeout};
 use portable_atomic::{AtomicI32, AtomicU32, Ordering};
 
 use esp_csi_rs::csi::CSIDataPacket;
-use esp_csi_rs::logging::logging::{init_logger, LogMode};
-use esp_csi_rs::{config::CsiConfig, CSINode, CollectionMode};
+use esp_csi_rs::logging::logging::{LogMode, init_logger};
+use esp_csi_rs::{CSINode, CollectionMode, config::CsiConfig};
 use esp_csi_rs::{
-    get_dropped_packets_rx, get_pps_rx, get_pps_tx, get_rx_rate_hz, get_tx_rate_hz, log_ln,
-    set_csi_callback, CSINodeClient, CSINodeHardware, WifiApStationConfig,
+    CSINodeClient, CSINodeHardware, WifiApStationConfig, get_dropped_packets_rx, get_pps_rx,
+    get_pps_tx, get_rx_rate_hz, get_tx_rate_hz, log_ln, set_csi_callback,
 };
 use esp_hal::clock::CpuClock;
 use esp_hal::timer::timg::TimerGroup;
@@ -64,7 +64,7 @@ fn on_csi(packet: &CSIDataPacket) {
 
     // Filter to the peer: only process CSI from frames the peer transmitted.
     if packet.mac == PEER_MAC {
-        LATEST_PEER_RSSI.store(packet.rssi as i32, Ordering::Relaxed);
+        LATEST_PEER_RSSI.store(packet.rssi, Ordering::Relaxed);
         PEER_CSI_COUNT.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -109,9 +109,8 @@ async fn main(spawner: Spawner) -> ! {
     log_ln!("Starting Wifi AP+STA (APSTA) Node");
 
     let config_radio = esp_radio::wifi::ControllerConfig::default();
-    let (wifi_controller, mut interfaces) =
-        esp_radio::wifi::new(peripherals.WIFI, config_radio)
-            .expect("Failed to initialize Wi-Fi controller");
+    let (wifi_controller, mut interfaces) = esp_radio::wifi::new(peripherals.WIFI, config_radio)
+        .expect("Failed to initialize Wi-Fi controller");
 
     let controller = WIFI_CONTROLLER.init(wifi_controller);
 
