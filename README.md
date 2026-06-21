@@ -60,11 +60,12 @@ Traffic carrying collected CSI data are tagged with sequence numbers that trigge
 
 ## Node Operation Modes
 
-`esp-csi-rs` supports three operational modes:
+`esp-csi-rs` supports four operational modes:
 
 1. ESP-NOW
 2. WiFi Sniffer
 3. WiFi Station
+4. WiFi AP+STA (APSTA) coexistence
 
 
 ## Network Architechtures
@@ -73,6 +74,7 @@ Traffic carrying collected CSI data are tagged with sequence numbers that trigge
 1. ***Single Node:***  This is the simplest setup where only one ESP device (CSI Node) is needed. The node is configured to "sniff" packets in surrounding networks and collect CSI data. The WiFi Sniffer Peripheral Collector is the only possible configuration that supports this topology. 
 2. ***Point-to-Point:*** This set up uses two CSI Nodes, a central and a peripheral. One of them can be a collector and the other a listener. Alternatively, both can be collectors as well. Some configuration examples include
     - **WiFi Station Central Collector <-> Access Point/Commercial Router**: In this configuration the CSI node can connect to any WiFi Access Point like an ESP AP or a commercial router. The node in turn sends traffic to the Access Point to acquire CSI data.
+    - **WiFi AP+STA (APSTA) Central <-> Upstream AP _and_ a Peer Device**: In this configuration the CSI node associates to an upstream AP as a station while simultaneously running a soft-AP that a peer device (e.g. another ESP32) associates to. CSI is collected from received frames. Because one radio serves both interfaces, the soft-AP follows the station's channel (the peer must join on the upstream AP's channel), and CSI is delivered unfiltered — filter by source MAC (`CSIDataPacket.mac`) in your callback to isolate the peer. See the `wifi_apsta` example.
     - **ESP-NOW Central Listener/Collector <-> ESP-NOW Peripheral Listener/Collector**: In this configuration a CSI central node connects to one other ESP-NOW peripheral node. Both ESP-NOW peripheral and central nodes can operate either as listeners or collectors.
 3. ***Star:*** In this architechture a central node connects to several peripheral nodes. The central node triggers traffic and aggregates CSI sent back from peripheral nodes. Alternatively, CSI can be collected by the individual peripherals. Only the ESP-NOW operation mode supports this architechture. The ESP-NOW peripheral and central nodes can also operate either as listeners or collectors. 
 
@@ -133,7 +135,9 @@ The repository contains an `examples/` folder with configurations for each suppo
 
 Replace `esp32c3` with any of: `esp32`, `esp32c3`, `esp32c5`, `esp32c6`, `esp32s3`. The `-defmt` aliases inject `--features=defmt`, override the espflash runner with `--log-format defmt`, and `build.rs` adds the `-Tdefmt.x` linker script automatically — no manual config edits required to switch between logging backends.
 
-Replace `<name>` with the file name of any example, e.g. `sniffer_wifi`, `esp_now_central`, `wifi_station`.
+Replace `<name>` with the file name of any example, e.g. `sniffer_wifi`, `esp_now_central`, `wifi_station`, `wifi_apsta`.
+
+> **Note:** The `wifi_apsta` example (like `wifi_station`) logs runtime statistics, so it requires the `statistics` feature. The `-defmt` aliases enable it automatically; with a `println` alias, add `--features statistics` (e.g. `cargo esp32 --example wifi_apsta --features statistics`). Before flashing, set `PEER_MAC` in the example to your peer device's station MAC.
 
 ## HT40 CSI Collection (ESP32-C5 / C6)
 
