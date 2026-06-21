@@ -102,9 +102,7 @@ async fn main(spawner: Spawner) -> ! {
         .with_password("automotion@123".to_string())
         .with_auth_method(esp_radio::wifi::AuthenticationMethod::Wpa2Personal);
 
-    let station_config = WifiStationConfig {
-        client_config, // Pass the config we created above
-    };
+    let station_config = WifiStationConfig::new(client_config);
 
     // Create a CSI Client Instance to handle CSI data and control messages
     let mut node_handle = CSINodeClient::new();

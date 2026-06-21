@@ -283,17 +283,71 @@ impl WifiSnifferConfig {
     }
 }
 
+/// IPv4 addressing mode for a Wi-Fi station node.
+///
+/// Selects how the station obtains an address and where its trigger traffic is
+/// directed — which in turn determines whether the node needs a DHCP server and
+/// a reachable gateway to put frames on air.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum StaAddrMode {
+    /// Acquire an IPv4 address via DHCP, then aim trigger traffic at the
+    /// DHCP-provided gateway. The default — matches a station joining a normal
+    /// AP / commercial router.
+    #[default]
+    Dhcp,
+    /// Use a fixed static IPv4 address, skip DHCP entirely, and send trigger
+    /// traffic to the subnet broadcast address (no DHCP server, no ARP, and no
+    /// responder required to get frames on air).
+    ///
+    /// Intended for an APSTA *peer*: a station that associates to an IP-less
+    /// soft-AP purely to emit co-channel frames the AP node captures as CSI.
+    /// See `examples/wifi_station_peer.rs`.
+    StaticBroadcast,
+}
+
 /// Configuration for Wi-Fi Station mode.
 #[derive(Debug, Clone)]
 pub struct WifiStationConfig {
     /// Underlying esp-radio station configuration (SSID, auth, etc.).
     pub client_config: StationConfig,
+    /// How the station is addressed and where its trigger traffic goes.
+    /// Defaults to [`StaAddrMode::Dhcp`]; use
+    /// [`with_static_broadcast`](WifiStationConfig::with_static_broadcast) to
+    /// run as an APSTA peer against an IP-less soft-AP.
+    pub addr_mode: StaAddrMode,
+}
+
+impl WifiStationConfig {
+    /// Create a station configuration that addresses via DHCP (the default).
+    ///
+    /// Equivalent to associating to a normal AP / commercial router and
+    /// acquiring an address by DHCP.
+    pub fn new(client_config: StationConfig) -> Self {
+        Self {
+            client_config,
+            addr_mode: StaAddrMode::Dhcp,
+        }
+    }
+
+    /// Switch to static addressing with broadcast trigger traffic — for use as
+    /// an APSTA *peer* joining an IP-less soft-AP.
+    ///
+    /// See [`StaAddrMode::StaticBroadcast`].
+    pub fn with_static_broadcast(mut self) -> Self {
+        self.addr_mode = StaAddrMode::StaticBroadcast;
+        self
+    }
 }
 
 #[cfg(feature = "defmt")]
 impl defmt::Format for WifiStationConfig {
     fn format(&self, fmt: defmt::Formatter<'_>) {
-        defmt::write!(fmt, "WifiStationConfig {{ client_config: <opaque> }}");
+        defmt::write!(
+            fmt,
+            "WifiStationConfig {{ client_config: <opaque>, addr_mode: {} }}",
+            self.addr_mode
+        );
     }
 }
 

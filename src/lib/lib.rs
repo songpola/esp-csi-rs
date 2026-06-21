@@ -185,9 +185,7 @@
 //! .with_password("PASS".to_string())
 //! .with_auth_method(AuthenticationMethod::Wpa2Personal);
 //!
-//! let station_config = WifiStationConfig {
-//! client_config, // Pass the config we created above
-//! };
+//! let station_config = WifiStationConfig::new(client_config);
 //! ```
 //!
 //! `StationConfig` was renamed from `ClientConfig`, and `AuthMethod` was renamed to `AuthenticationMethod` in `esp-radio` 0.18. `with_ssid` now takes `impl Into<Ssid>`, so a `&str` literal works directly without `.to_string()`.
@@ -246,14 +244,16 @@ pub mod cpu_test;
 // continue to resolve unchanged after the split.
 // ---------------------------------------------------------------------------
 pub use crate::csi::delivery::{
-    CSINodeClient, CsiDeliveryMode, clear_csi_callback, csi_delivery_mode, csi_logging_enabled,
-    run_process_csi_packet, set_csi_callback, set_csi_delivery_mode, set_csi_logging_enabled,
-    set_csi_raw_callback,
+    clear_csi_callback, csi_delivery_mode, csi_logging_enabled, run_process_csi_packet,
+    set_csi_callback, set_csi_delivery_mode, set_csi_logging_enabled, set_csi_raw_callback,
+    CSINodeClient, CsiDeliveryMode,
 };
-pub use crate::espnow_phy::{apply_peer_espnow_phy, install_static_espnow_recv, set_peer_espnow_phy};
+pub use crate::espnow_phy::{
+    apply_peer_espnow_phy, install_static_espnow_recv, set_peer_espnow_phy,
+};
 pub use crate::node::{
     CSINode, CSINodeHardware, CentralOpMode, CollectionMode, EspNowConfig, IOTaskConfig, Node,
-    PeripheralOpMode, WifiApStationConfig, WifiSnifferConfig, WifiStationConfig,
+    PeripheralOpMode, StaAddrMode, WifiApStationConfig, WifiSnifferConfig, WifiStationConfig,
 };
 pub use crate::protocol::{ControlPacket, PeripheralPacket};
 
@@ -274,11 +274,11 @@ pub use crate::cpu_test::{set_test_tx_paused, set_test_tx_payload_b, set_test_tx
 // path from the `central` / `peripheral` / `sta` / `csi::delivery` modules. Keeping
 // the flat crate-root paths means those modules need no edits after the split.
 // ---------------------------------------------------------------------------
-pub(crate) use crate::csi::delivery::{IS_COLLECTOR, set_csi, set_runtime_collection_mode};
-pub(crate) use crate::node::{STOP_SIGNAL, reset_globals};
+pub(crate) use crate::csi::delivery::{set_csi, set_runtime_collection_mode, IS_COLLECTOR};
+pub(crate) use crate::node::{reset_globals, STOP_SIGNAL};
 pub(crate) use crate::protocol::{
-    CENTRAL_MAGIC_NUMBER, PERIPHERAL_BEACON_SENTINEL, PERIPHERAL_MAGIC_NUMBER, parse_with_magic,
-    serialize_with_magic,
+    parse_with_magic, serialize_with_magic, CENTRAL_MAGIC_NUMBER, PERIPHERAL_BEACON_SENTINEL,
+    PERIPHERAL_MAGIC_NUMBER,
 };
 
 #[cfg(feature = "statistics")]
