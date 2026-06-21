@@ -253,7 +253,7 @@ pub use crate::csi::delivery::{
 pub use crate::espnow_phy::{apply_peer_espnow_phy, install_static_espnow_recv, set_peer_espnow_phy};
 pub use crate::node::{
     CSINode, CSINodeHardware, CentralOpMode, CollectionMode, EspNowConfig, IOTaskConfig, Node,
-    PeripheralOpMode, WifiSnifferConfig, WifiStationConfig,
+    PeripheralOpMode, WifiApStationConfig, WifiSnifferConfig, WifiStationConfig,
 };
 pub use crate::protocol::{ControlPacket, PeripheralPacket};
 

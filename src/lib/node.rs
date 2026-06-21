@@ -11,14 +11,15 @@
 use embassy_time::with_timeout;
 
 use embassy_futures::join::{join, join3};
-use embassy_futures::select::{select, Either};
+use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Timer};
 use enumset::EnumSet;
 use esp_radio::esp_now::WifiPhyRate;
-use esp_radio::wifi::sta::StationConfig;
-use esp_radio::wifi::{Interfaces, Protocol, Protocols, SecondaryChannel, WifiController};
 #[cfg(feature = "esp32c5")]
 use esp_radio::wifi::BandMode;
+use esp_radio::wifi::ap::AccessPointConfig;
+use esp_radio::wifi::sta::StationConfig;
+use esp_radio::wifi::{Interfaces, Protocol, Protocols, SecondaryChannel, WifiController};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
@@ -29,7 +30,9 @@ use crate::central::sta::{run_sta_connect, sta_init};
 use crate::config::CsiConfig as CsiConfiguration;
 use crate::peripheral::esp_now::run_esp_now_peripheral;
 
-use crate::csi::delivery::{build_csi_config, run_process_csi_packet, set_csi, CSINodeClient, IS_COLLECTOR};
+use crate::csi::delivery::{
+    CSINodeClient, IS_COLLECTOR, build_csi_config, run_process_csi_packet, set_csi,
+};
 use crate::espnow_phy::{
     apply_espnow_band_for_channel, apply_espnow_ht40_mode, install_static_espnow_recv, takeover_esp_now_recv,
     with_espnow_recv_suspended,
@@ -90,7 +93,12 @@ async fn wait_for_stop() {
 }
 
 async fn stop_after_duration(duration: u64) {
-    match select(STOP_SIGNAL.wait(), Timer::after(Duration::from_secs(duration))).await {
+    match select(
+        STOP_SIGNAL.wait(),
+        Timer::after(Duration::from_secs(duration)),
+    )
+    .await
+    {
         Either::First(_) | Either::Second(_) => STOP_SIGNAL.signal(()),
     }
 }
@@ -288,6 +296,32 @@ impl defmt::Format for WifiStationConfig {
     }
 }
 
+/// Configuration for simultaneous AP + Station (APSTA) coexistence mode.
+///
+/// The node associates to an upstream AP as a station (`client_config`) while
+/// running a soft-AP (`ap_config`) that a peer device associates to; CSI is
+/// captured from the peer's frames. Single-radio constraint: the soft-AP
+/// follows the station's channel in coexistence, so any channel set on
+/// `ap_config` is ignored — the peer must join on the upstream AP's channel.
+#[derive(Debug, Clone)]
+pub struct WifiApStationConfig {
+    /// Upstream station configuration (SSID, auth, etc.).
+    pub client_config: StationConfig,
+    /// Soft-AP configuration the peer associates to. The channel field is
+    /// ignored: in coexistence the AP follows the station's channel.
+    pub ap_config: AccessPointConfig,
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for WifiApStationConfig {
+    fn format(&self, fmt: defmt::Formatter<'_>) {
+        defmt::write!(
+            fmt,
+            "WifiApStationConfig {{ client_config: <opaque>, ap_config: <opaque> }}"
+        );
+    }
+}
+
 // Enum for Central modes, each wrapping its specific config.
 
 /// Central node operational modes.
@@ -296,6 +330,9 @@ pub enum CentralOpMode {
     EspNow(EspNowConfig),
     /// Associate as a Wi-Fi station to harvest CSI from received frames.
     WifiStation(WifiStationConfig),
+    /// Associate to an upstream AP as a station while running a soft-AP that a
+    /// peer associates to; capture CSI from the peer's frames (APSTA).
+    WifiApStation(WifiApStationConfig),
 }
 
 // Enum for Peripheral modes, each wrapping its specific config.
@@ -651,8 +688,7 @@ impl<'a> CSINode<'a> {
         IS_COLLECTOR.store(is_collector, Ordering::Relaxed);
         set_seq_drop_detection(matches!(
             &self.kind,
-            Node::Peripheral(PeripheralOpMode::EspNow(_))
-                | Node::Central(CentralOpMode::EspNow(_))
+            Node::Peripheral(PeripheralOpMode::EspNow(_)) | Node::Central(CentralOpMode::EspNow(_))
         ));
 
         // Set Peripheral/Central to Collect CSI. Keep a clone so the STA
@@ -833,6 +869,12 @@ impl<'a> CSINode<'a> {
                     // a STA interface, so this is a no-op — kept to match the
                     // unconditional shutdown path the untimed `run()` always took.
                     sniffer.set_promiscuous_mode(false).unwrap();
+                }
+                CentralOpMode::WifiApStation(_apsta_config) => {
+                    // Phase 1: enum/config surface only. APSTA bring-up
+                    // (`Config::AccessPointStation` + soft-AP + peer-MAC CSI
+                    // filtering) lands in later phases.
+                    log_ln!("WifiApStation (APSTA) mode is not yet implemented");
                 }
             },
         }
