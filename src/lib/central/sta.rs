@@ -9,10 +9,10 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::net::Ipv4Addr;
 use embassy_futures::join::{join3, join4};
-use embassy_futures::select::{select, select3, Either, Either3};
+use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_net::raw::{IpProtocol, IpVersion, PacketMetadata, RawSocket};
-use embassy_net::{Ipv4Address, Ipv4Cidr, Runner, Stack, StackResources};
-use embassy_time::{with_timeout, Duration, Timer};
+use embassy_net::{Ipv4Address, Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
+use embassy_time::{Duration, Timer, with_timeout};
 use esp_radio::wifi::csi::CsiConfig;
 use esp_radio::wifi::{Config, Interface, WifiController};
 use portable_atomic::{AtomicBool, Ordering};
@@ -23,7 +23,7 @@ use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal}
 use smoltcp::wire::{Icmpv4Packet, Icmpv4Repr, Ipv4Packet, Ipv4Repr};
 
 use crate::log_ln;
-use crate::{set_csi, IOTaskConfig, WifiStationConfig, STOP_SIGNAL};
+use crate::{IOTaskConfig, STOP_SIGNAL, StaAddrMode, WifiStationConfig, set_csi};
 
 static DHCP_CLIENT_INFO: Signal<CriticalSectionRawMutex, IpInfo> = Signal::new();
 
@@ -80,17 +80,39 @@ struct IpInfo {
     pub gateway_address: Ipv4Address,
 }
 
+/// Static IPv4 parameters for [`StaAddrMode::StaticBroadcast`] (APSTA peer mode).
+///
+/// The address sits in the subnet ESP soft-APs use by default
+/// (`192.168.4.0/24`, AP at `.1`). Trigger traffic is aimed at the subnet
+/// broadcast (`192.168.4.255`) so frames reach the air with no DHCP server, no
+/// gateway, and no ARP resolution — the AP node simply captures them as CSI.
+const STATIC_PEER_ADDR: Ipv4Address = Ipv4Address::new(192, 168, 4, 50);
+const STATIC_PEER_PREFIX: u8 = 24;
+const STATIC_PEER_BROADCAST: Ipv4Address = Ipv4Address::new(192, 168, 4, 255);
+
 /// Build the STA embassy-net stack + runner over the station interface.
 ///
 /// Shared by [`sta_init`] (pure station mode) and `apsta_init` (AP+STA
-/// coexistence): both bring up an identical DHCP station stack and differ only
-/// in the [`Config`] they then set on the controller. `StackResources` is held
-/// in the reusable `STACK_RESOURCES` static so stop-then-restart cycles don't
-/// trip the old `StaticCell::uninit()` panic.
+/// coexistence): they differ only in the [`Config`] they then set on the
+/// controller. `addr_mode` selects DHCP (the usual case — join an AP and lease
+/// an address) or a fixed static address with no DHCP
+/// ([`StaAddrMode::StaticBroadcast`], for an APSTA peer on an IP-less soft-AP).
+/// `StackResources` is held in the reusable `STACK_RESOURCES` static so
+/// stop-then-restart cycles don't trip the old `StaticCell::uninit()` panic.
 pub(crate) fn build_sta_stack<'a>(
     interfaces: &'a mut Interface<'static>,
+    addr_mode: StaAddrMode,
 ) -> (Stack<'a>, Runner<'a, &'a mut Interface<'static>>) {
-    let sta_ip_config = embassy_net::Config::dhcpv4(Default::default());
+    let sta_ip_config = match addr_mode {
+        StaAddrMode::Dhcp => embassy_net::Config::dhcpv4(Default::default()),
+        // Static address, no DHCP: lets a peer associate to an IP-less soft-AP
+        // and emit broadcast trigger frames (see `run_static_ip_publish`).
+        StaAddrMode::StaticBroadcast => embassy_net::Config::ipv4_static(StaticConfigV4 {
+            address: Ipv4Cidr::new(STATIC_PEER_ADDR, STATIC_PEER_PREFIX),
+            gateway: None,
+            dns_servers: Default::default(),
+        }),
+    };
     let seed = 123456_u64;
 
     embassy_net::new(
@@ -107,7 +129,7 @@ pub fn sta_init<'a>(
     config: &WifiStationConfig,
     controller: &mut WifiController<'static>,
 ) -> (Stack<'a>, Runner<'a, &'a mut Interface<'static>>) {
-    let (sta_stack, sta_runner) = build_sta_stack(interfaces);
+    let (sta_stack, sta_runner) = build_sta_stack(interfaces, config.addr_mode);
 
     // Configure WiFi Client/Station Connection
     let station_config = Config::Station(config.client_config.clone());
@@ -131,6 +153,7 @@ pub async fn run_sta_connect(
     sta_runner: Runner<'_, &mut Interface<'_>>,
     csi_config: CsiConfig,
     io_tasks: IOTaskConfig,
+    addr_mode: StaAddrMode,
 ) {
     // Settle, watchdog, and recovery policy: after a hard reset the radio can
     // (a) hang inside connect_async, or (b) succeed on retry but deliver no
@@ -208,19 +231,29 @@ pub async fn run_sta_connect(
         }
     }
 
+    // Address task: real DHCP, or publish a fixed static address (no DHCP
+    // server) for an APSTA peer. Both feed `DHCP_CLIENT_INFO`, which
+    // `sta_network_ops` consumes to target its trigger traffic.
+    let addr_task = async {
+        match addr_mode {
+            StaAddrMode::Dhcp => run_dhcp_client(sta_stack).await,
+            StaAddrMode::StaticBroadcast => run_static_ip_publish(sta_stack).await,
+        }
+    };
+
     if io_tasks.tx_enabled {
         join4(
             sta_connection(controller),
             sta_network_ops(sta_stack, freq),
             run_net_task(sta_runner),
-            run_dhcp_client(sta_stack),
+            addr_task,
         )
         .await;
     } else {
         join3(
             sta_connection(controller),
             run_net_task(sta_runner),
-            run_dhcp_client(sta_stack),
+            addr_task,
         )
         .await;
     }
@@ -321,6 +354,66 @@ async fn run_dhcp_client(sta_stack: Stack<'_>) {
     }
 }
 
+/// Static-addressing counterpart to [`run_dhcp_client`] for
+/// [`StaAddrMode::StaticBroadcast`].
+///
+/// An IP-less soft-AP runs no DHCP server, so instead of waiting for a lease
+/// this publishes a fixed [`IpInfo`] once the link is up: `local_address` is the
+/// static peer address and `gateway_address` is the subnet **broadcast**
+/// address. [`sta_network_ops`] keys off that broadcast "gateway" to emit
+/// broadcast trigger frames, which need neither ARP nor a responder to go on
+/// air — so the AP node captures them as CSI.
+///
+/// Like [`run_dhcp_client`], every await is guarded by `STOP_SIGNAL` so a stop
+/// request can't strand the join in [`run_sta_connect`].
+async fn run_static_ip_publish(sta_stack: Stack<'_>) {
+    let ip_info = IpInfo {
+        local_address: Ipv4Cidr::new(STATIC_PEER_ADDR, STATIC_PEER_PREFIX),
+        gateway_address: STATIC_PEER_BROADCAST,
+    };
+    let a = STATIC_PEER_ADDR.octets();
+    let b = STATIC_PEER_BROADCAST.octets();
+
+    loop {
+        // Gate on link-up (association complete) before announcing, mirroring
+        // the DHCP path so trigger traffic doesn't start pre-association.
+        match select(STOP_SIGNAL.wait(), sta_stack.wait_link_up()).await {
+            Either::First(_) => {
+                STOP_SIGNAL.signal(());
+                return;
+            }
+            Either::Second(_) => {}
+        }
+        log_ln!(
+            "Static IP set: {}.{}.{}.{}/{}, broadcast trigger: {}.{}.{}.{}",
+            a[0],
+            a[1],
+            a[2],
+            a[3],
+            STATIC_PEER_PREFIX,
+            b[0],
+            b[1],
+            b[2],
+            b[3],
+        );
+
+        // Announce so sta_network_ops starts sending broadcast triggers.
+        DHCP_CLIENT_INFO.signal(ip_info.clone());
+
+        // Hold until the link drops, then loop to re-announce on reconnect.
+        while sta_stack.is_link_up() {
+            match select(STOP_SIGNAL.wait(), Timer::after(Duration::from_millis(250))).await {
+                Either::First(_) => {
+                    STOP_SIGNAL.signal(());
+                    return;
+                }
+                Either::Second(_) => {}
+            }
+        }
+        log_ln!("Link down, will re-announce static IP on reconnect...");
+    }
+}
+
 /// Monitor STA events (connect/disconnect/stop) until a stop signal.
 pub async fn sta_connection(controller: &mut WifiController<'_>) {
     // Monitoring/stop loop
@@ -346,11 +439,8 @@ pub async fn sta_connection(controller: &mut WifiController<'_>) {
                         }
                         Either::Second(Err(e)) => {
                             log_ln!("STA reconnect failed: {:?}", e);
-                            match select(
-                                STOP_SIGNAL.wait(),
-                                Timer::after(Duration::from_secs(1)),
-                            )
-                            .await
+                            match select(STOP_SIGNAL.wait(), Timer::after(Duration::from_secs(1)))
+                                .await
                             {
                                 Either::First(_) => {
                                     STOP_SIGNAL.signal(());

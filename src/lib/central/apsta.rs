@@ -41,6 +41,7 @@ use esp_radio::wifi::{Config, Interface, WifiController};
 use crate::WifiApStationConfig;
 use crate::central::sta::build_sta_stack;
 use crate::log_ln;
+use crate::StaAddrMode;
 
 /// Initialize the station interface and bring the controller up in APSTA mode.
 ///
@@ -54,7 +55,10 @@ pub fn apsta_init<'a>(
     config: &WifiApStationConfig,
     controller: &mut WifiController<'static>,
 ) -> (Stack<'a>, Runner<'a, &'a mut Interface<'static>>) {
-    let (sta_stack, sta_runner) = build_sta_stack(sta_interface);
+    // The APSTA node's station side associates to a real upstream AP, which
+    // provides DHCP — so it uses DHCP addressing. (Static/broadcast is only for
+    // the *peer* joining this node's IP-less soft-AP.)
+    let (sta_stack, sta_runner) = build_sta_stack(sta_interface, StaAddrMode::Dhcp);
 
     // Configure simultaneous AP + Station. The station config drives the
     // (shared) channel; the AP follows it.

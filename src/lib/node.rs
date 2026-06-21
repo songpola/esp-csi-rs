@@ -915,10 +915,10 @@ impl<'a> CSINode<'a> {
                     );
                     drive_main(main_task, rx_enabled, duration, client).await;
                 }
-                CentralOpMode::WifiStation(_sta_config) => {
+                CentralOpMode::WifiStation(sta_config) => {
                     // Initialize as Wifi Station Collector with WifiStationConfig
                     // 1. Connect to Wi-Fi network, etc.
-                    // 2. Run DHCP, NTP sync if enabled in config, etc.
+                    // 2. Run DHCP (or publish a static address), etc.
                     // 3. Spawn STA Connection Handling Task
                     // 4. Spawn STA Network Operation Task
                     let (sta_stack, sta_runner) = sta_interface.unwrap();
@@ -930,6 +930,7 @@ impl<'a> CSINode<'a> {
                         sta_runner,
                         csi_config_for_recovery,
                         self.io_tasks,
+                        sta_config.addr_mode,
                     );
                     drive_main(main_task, rx_enabled, duration, client).await;
                     // Clear promiscuous mode on shutdown. It is never enabled on
@@ -958,6 +959,9 @@ impl<'a> CSINode<'a> {
                         sta_runner,
                         csi_config_for_recovery,
                         self.io_tasks,
+                        // The APSTA node's station side joins a real upstream AP
+                        // (DHCP). Only the peer uses static/broadcast addressing.
+                        StaAddrMode::Dhcp,
                     );
                     drive_main(main_task, rx_enabled, duration, client).await;
                     // Promiscuous mode is never enabled on STA/AP interfaces, so
