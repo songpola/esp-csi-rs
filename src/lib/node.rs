@@ -26,6 +26,7 @@ use embassy_sync::signal::Signal;
 use portable_atomic::Ordering;
 
 use crate::central::esp_now::run_esp_now_central;
+use crate::central::apsta::apsta_init;
 use crate::central::sta::{run_sta_connect, sta_init};
 use crate::config::CsiConfig as CsiConfiguration;
 use crate::peripheral::esp_now::run_esp_now_peripheral;
@@ -658,11 +659,18 @@ impl<'a> CSINode<'a> {
             c5_radio_settle().await;
         }
 
-        // Tasks Necessary for Central Station & Sniffer
-        let sta_interface = if let Node::Central(CentralOpMode::WifiStation(config)) = &self.kind {
-            Some(sta_init(&mut interfaces.station, config, controller))
-        } else {
-            None
+        // Tasks Necessary for Central Station & Sniffer. Both the pure-station
+        // and APSTA modes bring up the same station-side embassy-net stack; they
+        // differ only in the `Config` set on the controller (`Config::Station`
+        // vs `Config::AccessPointStation`, the latter also starting the soft-AP).
+        let sta_interface = match &self.kind {
+            Node::Central(CentralOpMode::WifiStation(config)) => {
+                Some(sta_init(&mut interfaces.station, config, controller))
+            }
+            Node::Central(CentralOpMode::WifiApStation(config)) => {
+                Some(apsta_init(&mut interfaces.station, config, controller))
+            }
+            _ => None,
         };
 
         // Build CSI Configuration
@@ -871,10 +879,31 @@ impl<'a> CSINode<'a> {
                     sniffer.set_promiscuous_mode(false).unwrap();
                 }
                 CentralOpMode::WifiApStation(_apsta_config) => {
-                    // Phase 1: enum/config surface only. APSTA bring-up
-                    // (`Config::AccessPointStation` + soft-AP + peer-MAC CSI
-                    // filtering) lands in later phases.
-                    log_ln!("WifiApStation (APSTA) mode is not yet implemented");
+                    // APSTA: the controller was already brought up in
+                    // `Config::AccessPointStation` by `apsta_init` (above),
+                    // which started the soft-AP. The peer associates to that AP
+                    // and its frames produce CSI; here we drive the *station*
+                    // side exactly like pure-station mode.
+                    //
+                    // Reusing `run_sta_connect` is safe for the soft-AP: its
+                    // recovery path only `disconnect_async`/`connect_async`es the
+                    // station and re-applies the CSI filter — it never re-issues
+                    // `set_config`, so the `AccessPointStation` configuration (and
+                    // thus the running soft-AP) persists across STA reconnects.
+                    let (sta_stack, sta_runner) = sta_interface.unwrap();
+
+                    let main_task = run_sta_connect(
+                        controller,
+                        self.traffic_freq_hz,
+                        sta_stack,
+                        sta_runner,
+                        csi_config_for_recovery,
+                        self.io_tasks,
+                    );
+                    drive_main(main_task, rx_enabled, duration, client).await;
+                    // Promiscuous mode is never enabled on STA/AP interfaces, so
+                    // this is a no-op — kept to match the WifiStation shutdown.
+                    sniffer.set_promiscuous_mode(false).unwrap();
                 }
             },
         }
