@@ -80,24 +80,34 @@ struct IpInfo {
     pub gateway_address: Ipv4Address,
 }
 
+/// Build the STA embassy-net stack + runner over the station interface.
+///
+/// Shared by [`sta_init`] (pure station mode) and `apsta_init` (AP+STA
+/// coexistence): both bring up an identical DHCP station stack and differ only
+/// in the [`Config`] they then set on the controller. `StackResources` is held
+/// in the reusable `STACK_RESOURCES` static so stop-then-restart cycles don't
+/// trip the old `StaticCell::uninit()` panic.
+pub(crate) fn build_sta_stack<'a>(
+    interfaces: &'a mut Interface<'static>,
+) -> (Stack<'a>, Runner<'a, &'a mut Interface<'static>>) {
+    let sta_ip_config = embassy_net::Config::dhcpv4(Default::default());
+    let seed = 123456_u64;
+
+    embassy_net::new(
+        interfaces,
+        sta_ip_config,
+        STACK_RESOURCES.get_or_init(),
+        seed,
+    )
+}
+
 /// Initialize the station interface and return the network stack and runner.
 pub fn sta_init<'a>(
     interfaces: &'a mut Interface<'static>,
     config: &WifiStationConfig,
     controller: &mut WifiController<'static>,
 ) -> (Stack<'a>, Runner<'a, &'a mut Interface<'static>>) {
-    let sta_ip_config = embassy_net::Config::dhcpv4(Default::default());
-    let seed = 123456_u64;
-
-    // Create STA Network Stack and Runner. `StackResources` is held in a
-    // reusable static so stop-then-restart cycles don't trip the old
-    // `StaticCell::uninit()` panic.
-    let (sta_stack, sta_runner) = embassy_net::new(
-        interfaces,
-        sta_ip_config,
-        STACK_RESOURCES.get_or_init(),
-        seed,
-    );
+    let (sta_stack, sta_runner) = build_sta_stack(interfaces);
 
     // Configure WiFi Client/Station Connection
     let station_config = Config::Station(config.client_config.clone());
