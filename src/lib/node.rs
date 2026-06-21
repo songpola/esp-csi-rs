@@ -304,6 +304,11 @@ impl defmt::Format for WifiStationConfig {
 /// captured from the peer's frames. Single-radio constraint: the soft-AP
 /// follows the station's channel in coexistence, so any channel set on
 /// `ap_config` is ignored — the peer must join on the upstream AP's channel.
+///
+/// CSI in this mode is **unfiltered** — the global callback delivers CSI from
+/// the upstream AP, the peer, and any overheard traffic. Filter by source MAC
+/// (`CSIDataPacket.mac`) in your consumer; see the
+/// [`apsta`](crate::central::apsta) module docs.
 #[derive(Debug, Clone)]
 pub struct WifiApStationConfig {
     /// Upstream station configuration (SSID, auth, etc.).

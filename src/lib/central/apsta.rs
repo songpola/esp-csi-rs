@@ -11,6 +11,26 @@
 //! channel, so the peer must join on the upstream AP's channel. Any channel set
 //! on the `AccessPointConfig` is ignored by the driver.
 //!
+//! ## CSI source filtering is the caller's job
+//!
+//! The CSI callback is **global** — it fires for every frame the radio receives
+//! on the shared channel: the upstream AP's beacons/data, the peer's frames,
+//! and any other traffic overheard on that channel. This crate does **not**
+//! filter by source. Every delivered
+//! [`CSIDataPacket`](crate::csi::CSIDataPacket) carries the frame's source MAC
+//! in its `mac` field, so isolate your peer in your own consumer
+//! ([`set_csi_callback`](crate::set_csi_callback) or
+//! [`CSINodeClient::next_csi_packet`](crate::CSINodeClient::next_csi_packet)):
+//!
+//! ```ignore
+//! const PEER_MAC: [u8; 6] = [/* the peer ESP32's STA MAC */];
+//! set_csi_callback(|pkt| {
+//!     if pkt.mac == PEER_MAC {
+//!         // process CSI from the peer only
+//!     }
+//! });
+//! ```
+//!
 //! The station connection itself (associate / reconnect / recovery) is driven
 //! by [`run_sta_connect`](crate::central::sta::run_sta_connect), reused from the
 //! pure-station path — APSTA differs only in the [`Config`] set here.
