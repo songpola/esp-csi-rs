@@ -23,3 +23,5 @@ specs/
 # LLM Artifacts
 .claude
 .cachebro
+
+.direnv
