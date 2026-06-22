@@ -12,6 +12,7 @@ use embassy_time::with_timeout;
 
 use embassy_futures::join::{join, join3};
 use embassy_futures::select::{Either, select};
+use embassy_net::Stack;
 use embassy_time::{Duration, Timer};
 use enumset::EnumSet;
 use esp_radio::esp_now::WifiPhyRate;
@@ -25,8 +26,8 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use portable_atomic::Ordering;
 
-use crate::central::esp_now::run_esp_now_central;
 use crate::central::apsta::apsta_init;
+use crate::central::esp_now::run_esp_now_central;
 use crate::central::sta::{run_sta_connect, sta_init};
 use crate::config::CsiConfig as CsiConfiguration;
 use crate::peripheral::esp_now::run_esp_now_peripheral;
@@ -102,6 +103,18 @@ async fn stop_after_duration(duration: u64) {
     {
         Either::First(_) | Either::Second(_) => STOP_SIGNAL.signal(()),
     }
+}
+
+/// The default "no user networking app" future for [`CSINode::run`] /
+/// [`CSINode::run_duration`].
+///
+/// It **never resolves**. The station arms run `select(drive_main, app)`, so an
+/// app that resolved (e.g. an empty `async {}`) would make `select` complete on
+/// its first poll and tear the node down immediately. Pending forever lets
+/// `drive_main`'s own lifecycle (stop / duration) be the sole completion source;
+/// `run_with_stack` replaces it with the caller's app.
+async fn no_user_app(_stack: Stack<'_>) {
+    core::future::pending::<()>().await
 }
 
 /// Configuration for ESP-NOW traffic generation.
@@ -638,7 +651,8 @@ impl<'a> CSINode<'a> {
     ///
     /// This initializes Wi-Fi, configures CSI, and starts mode-specific tasks.
     pub async fn run_duration(&mut self, duration: u64, client: &mut CSINodeClient) {
-        self.run_inner(Some(duration), Some(client)).await;
+        self.run_inner(Some(duration), Some(client), no_user_app)
+            .await;
     }
 
     /// Shared implementation behind [`run`](Self::run) and
@@ -649,7 +663,12 @@ impl<'a> CSINode<'a> {
     /// node after `duration` seconds (and, with RX enabled, drains CSI to the
     /// logger via `client`). When `None` the node runs until externally
     /// stopped via [`CSINodeClient::send_stop`].
-    async fn run_inner(&mut self, duration: Option<u64>, client: Option<&mut CSINodeClient>) {
+    async fn run_inner(
+        &mut self,
+        duration: Option<u64>,
+        client: Option<&mut CSINodeClient>,
+        app: impl AsyncFnOnce(Stack<'_>),
+    ) {
         let interfaces = &mut self.hardware.interfaces;
         let controller = &mut self.hardware.controller;
 
@@ -932,7 +951,13 @@ impl<'a> CSINode<'a> {
                         self.io_tasks,
                         sta_config.addr_mode,
                     );
-                    drive_main(main_task, rx_enabled, duration, client).await;
+                    // Drive the user's STA networking app (if any) concurrently
+                    // on the station stack. `select`: a node stop ends the
+                    // internal tasks and cancels the app; if the app returns
+                    // first, the node stops. For `run`/`run_duration` the app is
+                    // a no-op that never completes.
+                    let app_fut = app(sta_stack);
+                    select(drive_main(main_task, rx_enabled, duration, client), app_fut).await;
                     // Clear promiscuous mode on shutdown. It is never enabled on
                     // a STA interface, so this is a no-op — kept to match the
                     // unconditional shutdown path the untimed `run()` always took.
@@ -963,7 +988,12 @@ impl<'a> CSINode<'a> {
                         // (DHCP). Only the peer uses static/broadcast addressing.
                         StaAddrMode::Dhcp,
                     );
-                    drive_main(main_task, rx_enabled, duration, client).await;
+                    // Same as the WifiStation arm: run the user's app on the STA
+                    // stack (the one joined to the upstream AP, with a DHCP IP)
+                    // concurrently with CSI collection. The soft-AP side has no
+                    // stack and is unaffected.
+                    let app_fut = app(sta_stack);
+                    select(drive_main(main_task, rx_enabled, duration, client), app_fut).await;
                     // Promiscuous mode is never enabled on STA/AP interfaces, so
                     // this is a no-op — kept to match the WifiStation shutdown.
                     sniffer.set_promiscuous_mode(false).unwrap();
@@ -979,7 +1009,35 @@ impl<'a> CSINode<'a> {
     ///
     /// This initializes Wi-Fi, configures CSI, and starts mode-specific tasks.
     pub async fn run(&mut self) {
-        self.run_inner(None, None).await;
+        self.run_inner(None, None, no_user_app).await;
+    }
+
+    /// Run the node until stopped, concurrently driving a user networking task
+    /// on the station's embassy-net [`Stack`].
+    ///
+    /// Only meaningful for [`CentralOpMode::WifiStation`] and
+    /// [`CentralOpMode::WifiApStation`]: `app` receives a [`Stack`] handle for
+    /// the station interface (DHCP-acquired when joined to an upstream AP) on
+    /// which it can open sockets — e.g. an MQTT or TCP client. The crate drives
+    /// the stack's runner internally, so `app` only has to use the handle. For
+    /// other node kinds there is no station stack and `app` is never invoked.
+    ///
+    /// In APSTA mode this is the **station** stack (the side joined to the
+    /// upstream AP); the soft-AP side remains L2-only and is unaffected.
+    ///
+    /// Lifecycle: `app` runs concurrently with CSI collection and is
+    /// **cancelled** (its future dropped) when the node stops via
+    /// [`CSINodeClient::send_stop`]. If `app` returns first, the node stops.
+    ///
+    /// ```ignore
+    /// node.run_with_stack(async |stack| {
+    ///     stack.wait_config_up().await; // wait for DHCP
+    ///     // open sockets on `stack` and run your protocol...
+    /// })
+    /// .await;
+    /// ```
+    pub async fn run_with_stack(&mut self, app: impl AsyncFnOnce(Stack<'_>)) {
+        self.run_inner(None, None, app).await;
     }
 }
 
