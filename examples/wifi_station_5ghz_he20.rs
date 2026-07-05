@@ -13,17 +13,10 @@
 //! 5 GHz channels). Flash the station with the same `HE20_CHANNEL` as the AP.
 //!
 //! Output is postcard + COBS serialized via [`LogMode::Serialized`] — **not**
-//! human-readable. Record it with `tools/he20_csi_recorder.py --schema v1 --chip c5`
-//! on a separate terminal (it prints a live rate to stderr).
-//!
-//! IMPORTANT — do **not** register `set_csi_callback` here: a callback puts
+//! human-readable. Do **not** register `set_csi_callback` here: a callback puts
 //! delivery in `Callback` mode, bypassing the serialized `log_csi` path.
-//! Delivery stays in `Off` mode so the WiFi callback routes each packet through
-//! `log_csi`. Avoid printing text on this UART — text bytes corrupt whichever
-//! COBS frame they land in. The one exception is the 1 Hz `diag_task` line
-//! below: it opens with a `\0` that closes any partial frame, so it lands as a
-//! single undecodable frame the recorder skips and counts under `errors`
-//! (≤2 frames/s). On C5 dual-band, pass `HE20_CHANNEL` so the crate selects
+//! Avoid printing text on this UART — text bytes corrupt COBS frames.
+//! On C5 dual-band, pass `HE20_CHANNEL` so the crate selects
 //! the correct 2.4 / 5 GHz band before association.
 //!
 //! For throughput (~490 B/packet) build with async logging over USB-Serial-JTAG:
@@ -36,7 +29,6 @@
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer};
 use esp_csi_rs::logging::logging::{LogMode, init_logger};
-use esp_csi_rs::set_csi_logging_enabled;
 use esp_csi_rs::{
     CSINode, CSINodeHardware, CentralOpMode, CollectionMode, Node, WifiStationConfig,
     config::CsiConfig, log_ln,

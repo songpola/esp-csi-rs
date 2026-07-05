@@ -42,6 +42,8 @@ use crate::espnow_phy::{
 };
 #[cfg(feature = "esp32c5")]
 use crate::espnow_phy::apply_espnow_band_for_channel;
+#[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+use crate::wifi_he20::{apply_he20_bandwidth, apply_he20_protocols};
 use crate::log_ln;
 use crate::stats::set_seq_drop_detection;
 
@@ -737,6 +739,16 @@ impl<'a> CSINode<'a> {
 
         let is_ap = matches!(&self.kind, Node::Central(CentralOpMode::WifiAccessPoint(_)));
 
+        #[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+        let he20_wifi_bringup = self.protocol == Some(Protocol::AX)
+            && match &self.kind {
+                Node::Central(CentralOpMode::WifiAccessPoint(c)) => {
+                    c.secondary_channel().is_none()
+                }
+                Node::Central(CentralOpMode::WifiStation(_)) => true,
+                _ => false,
+            };
+
         // Apply protocol before STA bring-up / CSI — on C5, recv must stay
         // suspended across every controller mutation to avoid ISR WDT trips.
         if let Some(protocol) = self.protocol.take() {
@@ -791,6 +803,14 @@ impl<'a> CSINode<'a> {
             c5_radio_settle().await;
         }
 
+        #[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+        if he20_wifi_bringup {
+            with_espnow_recv_suspended(|| {
+                apply_he20_bandwidth(controller);
+            });
+            c5_radio_settle().await;
+        }
+
         // Started STA mode is required for ESP-NOW CSI capture (RX path) and for
         // forced-PHY / manual-unicast TX. On C5 dual-band, skip STA for TX-only
         // broadcast (no peer_mac, no RX) — restarting STA there can wedge the
@@ -835,10 +855,23 @@ impl<'a> CSINode<'a> {
                 });
                 c5_radio_settle().await;
             }
-            Some(sta_init(&mut interfaces.station, config, controller))
+            Some(sta_init(
+                &mut interfaces.station,
+                config,
+                controller,
+                #[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+                he20_wifi_bringup,
+            ))
         } else {
             None
         };
+        #[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+        if he20_wifi_bringup && sta_interface.is_some() {
+            with_espnow_recv_suspended(|| {
+                apply_he20_protocols(controller);
+            });
+            c5_radio_settle().await;
+        }
 
         // Self-contained softAP: bring up the AP-side embassy-net stack (static
         // IP) and apply the AP config to the controller. `interfaces.access_point`
@@ -856,7 +889,19 @@ impl<'a> CSINode<'a> {
                 });
                 c5_radio_settle().await;
             }
-            let ifaces = ap_init(&mut interfaces.access_point, config, controller);
+            let ifaces = ap_init(
+                &mut interfaces.access_point,
+                config,
+                controller,
+                #[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+                he20_wifi_bringup,
+            );
+            #[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+            if he20_wifi_bringup {
+                with_espnow_recv_suspended(|| {
+                    apply_he20_protocols(controller);
+                });
+            }
             // The AP `set_config` restarts the radio; settle before `set_csi`.
             c5_radio_settle().await;
             Some(ifaces)

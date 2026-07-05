@@ -26,6 +26,8 @@ use smoltcp::wire::{Icmpv4Packet, Icmpv4Repr, Ipv4Packet, Ipv4Repr};
 
 use crate::log_ln;
 use crate::{IOTaskConfig, STOP_SIGNAL, WifiStationConfig, set_csi};
+#[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+use crate::wifi_he20::force_he20_tx_sta_before_start;
 
 static DHCP_CLIENT_INFO: Signal<CriticalSectionRawMutex, IpInfo> = Signal::new();
 
@@ -95,6 +97,7 @@ pub fn sta_init<'a>(
     interfaces: &'a mut Interface<'static>,
     config: &WifiStationConfig,
     controller: &mut WifiController<'static>,
+    #[cfg(any(feature = "esp32c5", feature = "esp32c6"))] he20: bool,
 ) -> (Stack<'a>, Runner<'a, &'a mut Interface<'static>>) {
     let sta_ip_config = embassy_net::Config::dhcpv4(Default::default());
     let seed = 123456_u64;
@@ -112,6 +115,10 @@ pub fn sta_init<'a>(
     // Configure WiFi Client/Station Connection
     let station_config = Config::Station(config.client_config.clone());
     // Set the Configuration
+    #[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+    if he20 {
+        force_he20_tx_sta_before_start();
+    }
     match controller.set_config(&station_config) {
         Ok(_) => log_ln!("WiFi Configuration Set: {:?}", config),
         Err(_) => {

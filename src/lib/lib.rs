@@ -230,6 +230,8 @@ pub mod config;
 pub mod csi;
 pub mod esp_now_pool;
 pub mod espnow_phy;
+#[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+pub(crate) mod wifi_he20;
 pub mod logging;
 pub mod node;
 pub mod peripheral;

@@ -24,6 +24,8 @@ use smoltcp::wire::{DhcpMessageType, DhcpPacket, DhcpRepr};
 
 use crate::central::sta::{StackResourcesSlot, run_icmp_flood, run_net_task};
 use crate::espnow_phy::with_espnow_recv_suspended;
+#[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+use crate::wifi_he20::force_he20_tx_ap_before_start;
 use crate::{IOTaskConfig, STOP_SIGNAL, WifiApConfig, log_ln, set_csi};
 
 /// Reusable storage for the AP stack's `StackResources` (separate instance from
@@ -40,6 +42,7 @@ pub fn ap_init<'a>(
     interface: &'a mut Interface<'static>,
     config: &WifiApConfig,
     controller: &mut WifiController<'static>,
+    #[cfg(any(feature = "esp32c5", feature = "esp32c6"))] he20: bool,
 ) -> (Stack<'a>, Runner<'a, &'a mut Interface<'static>>) {
     let ip_config = embassy_net::Config::ipv4_static(StaticConfigV4 {
         address: embassy_net::Ipv4Cidr::new(config.ap_ipv4, 24),
@@ -52,9 +55,15 @@ pub fn ap_init<'a>(
         embassy_net::new(interface, ip_config, AP_STACK_RESOURCES.get_or_init(), seed);
 
     let ap_cfg = Config::AccessPoint(config.ap_config.clone());
-    with_espnow_recv_suspended(|| match controller.set_config(&ap_cfg) {
-        Ok(_) => log_ln!("AP Configuration Set"),
-        Err(_) => log_ln!("AP Configuration Error"),
+    with_espnow_recv_suspended(|| {
+        #[cfg(any(feature = "esp32c5", feature = "esp32c6"))]
+        if he20 {
+            force_he20_tx_ap_before_start();
+        }
+        match controller.set_config(&ap_cfg) {
+            Ok(_) => log_ln!("AP Configuration Set"),
+            Err(_) => log_ln!("AP Configuration Error"),
+        }
     });
 
     (ap_stack, ap_runner)
