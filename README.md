@@ -99,7 +99,7 @@ Add the crate to your `Cargo.toml`. At a minimum, you would need to specify the 
 
 ```toml
 [dependencies]
-esp-csi-rs = { version = "0.8.0", features = ["esp32c3", "println"] }
+esp-csi-rs = { version = "0.8.1", features = ["esp32c3", "println"] }
 ```
 
 The crate uses Rust **edition 2024** and tracks the latest Espressif Rust ecosystem (`esp-hal` 1.1, `esp-radio` 0.18, `esp-rtos` 0.3).
@@ -120,7 +120,7 @@ When enabling the `defmt` feature, the user app needs three additional things on
 
 ```toml
 [dependencies]
-esp-csi-rs = { version = "0.8.0", features = ["esp32c3", "defmt"] }
+esp-csi-rs = { version = "0.8.1", features = ["esp32c3", "defmt"] }
 defmt = "1.0"
 ```
 
